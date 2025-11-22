@@ -1,0 +1,8 @@
+[project]
+name = "nba-dfs"
+version = "0.1.0"
+description = "NBA DFS data tool"
+requires-python = ">=3.10"
+
+[tool.setuptools.packages.find]
+where = ["src"]
