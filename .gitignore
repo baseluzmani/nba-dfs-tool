@@ -1,3 +1,6 @@
 __pycache__/
 *.pyc
 .env
+
+# Do not track data extracts
+data/
