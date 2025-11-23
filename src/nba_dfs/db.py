@@ -10,7 +10,7 @@ def get_db_path() -> Path:
     Return the path to the local SQLite database file.
     DB lives in: <project_root>/data/nba_stats.sqlite
     """
-    # __file__ = .../src/nba_dfs/db.py
+    # __file__ is .../src/nba_dfs/db.py
     project_root = Path(__file__).resolve().parents[2]
     data_dir = project_root / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -36,7 +36,7 @@ def init_db() -> None:
         full_name
         first_name
         last_name
-        yahoo_player_code   (e.g. 'nba.p.5192')
+        yahoo_player_code   (e.g. 'nba.p.5352')
         bdl_player_id       (balldontlie player id)
         last_synced         (optional date, 'YYYY-MM-DD')
 
@@ -52,7 +52,6 @@ def init_db() -> None:
     conn = get_connection()
     cur = conn.cursor()
 
-    # Mapping table between Yahoo + balldontlie + names
     cur.execute(
         """
         CREATE TABLE IF NOT EXISTS players (
@@ -70,7 +69,6 @@ def init_db() -> None:
         """
     )
 
-    # Game logs table
     cur.execute(
         """
         CREATE TABLE IF NOT EXISTS player_game_logs (
@@ -116,16 +114,7 @@ def upsert_player_mapping(
     """
     Create or update a player row based on either Yahoo code or BDL ID.
     Returns the local player_id (primary key).
-
-    This table is your "small mapping table":
-      - first_name
-      - last_name
-      - full_name
-      - yahoo_player_code
-      - bdl_player_id
     """
-
-    # Basic split into first / last name
     parts = full_name.split()
     first_name = parts[0] if parts else None
     last_name = " ".join(parts[1:]) if len(parts) > 1 else None
@@ -133,7 +122,8 @@ def upsert_player_mapping(
     conn = get_connection()
     cur = conn.cursor()
 
-    # 1) Try to find existing row by Yahoo code
+    player_id: Optional[int] = None
+
     if yahoo_player_code:
         cur.execute(
             "SELECT id FROM players WHERE yahoo_player_code = ?",
@@ -141,29 +131,126 @@ def upsert_player_mapping(
         )
         row = cur.fetchone()
         if row:
-            player_id = row["id"]
-            cur.execute(
-                """
-                UPDATE players
-                   SET full_name = ?,
-                       first_name = ?,
-                       last_name = ?,
-                       bdl_player_id = COALESCE(?, bdl_player_id)
-                 WHERE id = ?;
-                """,
-                (full_name, first_name, last_name, bdl_player_id, player_id),
-            )
-            conn.commit()
-            conn.close()
-            return int(player_id)
+            player_id = int(row["id"])
 
-    # 2) Try to find existing row by BDL id
-    if bdl_player_id is not None:
+    if player_id is None and bdl_player_id is not None:
         cur.execute(
             "SELECT id FROM players WHERE bdl_player_id = ?",
             (bdl_player_id,),
         )
         row = cur.fetchone()
         if row:
-            player_id = row["id"]
-            cur.exec
+            player_id = int(row["id"])
+
+    if player_id is None:
+        cur.execute(
+            """
+            INSERT INTO players (
+                full_name, first_name, last_name,
+                yahoo_player_code, bdl_player_id
+            ) VALUES (?, ?, ?, ?, ?);
+            """,
+            (full_name, first_name, last_name, yahoo_player_code, bdl_player_id),
+        )
+        player_id = int(cur.lastrowid)
+    else:
+        cur.execute(
+            """
+            UPDATE players
+               SET full_name = ?,
+                   first_name = ?,
+                   last_name = ?,
+                   yahoo_player_code = COALESCE(?, yahoo_player_code),
+                   bdl_player_id = COALESCE(?, bdl_player_id)
+             WHERE id = ?;
+            """,
+            (
+                full_name,
+                first_name,
+                last_name,
+                yahoo_player_code,
+                bdl_player_id,
+                player_id,
+            ),
+        )
+
+    conn.commit()
+    conn.close()
+
+    return player_id
+
+
+# -------------------------------------------------------------------
+# GAME LOGS HELPERS
+# -------------------------------------------------------------------
+
+
+def get_latest_game_date_for_player(player_id: int) -> Optional[str]:
+    """
+    Return the latest game_date ('YYYY-MM-DD') we have for this player_id,
+    or None if no logs exist yet.
+    """
+    conn = get_connection()
+    cur = conn.cursor()
+
+    cur.execute(
+        """
+        SELECT MAX(game_date) AS latest_date
+          FROM player_game_logs
+         WHERE player_id = ?;
+        """,
+        (player_id,),
+    )
+    row = cur.fetchone()
+    conn.close()
+
+    if row and row["latest_date"]:
+        return str(row["latest_date"])
+    return None
+
+
+def insert_game_logs(
+    player_id: int,
+    logs: Iterable[Dict],
+) -> int:
+    """
+    Insert per-game logs for a player.
+    Returns number of rows actually inserted (duplicates ignored).
+    """
+    conn = get_connection()
+    cur = conn.cursor()
+
+    inserted = 0
+    for log in logs:
+        cur.execute(
+            """
+            INSERT OR IGNORE INTO player_game_logs (
+                player_id, game_date, season,
+                team, opponent,
+                minutes, pts, reb, ast, stl, blk, tov,
+                raw_json
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            """,
+            (
+                player_id,
+                log.get("game_date"),
+                log.get("season"),
+                log.get("team"),
+                log.get("opponent"),
+                log.get("minutes"),
+                log.get("pts"),
+                log.get("reb"),
+                log.get("ast"),
+                log.get("stl"),
+                log.get("blk"),
+                log.get("tov"),
+                log.get("raw_json"),
+            ),
+        )
+        if cur.rowcount > 0:
+            inserted += 1
+
+    conn.commit()
+    conn.close()
+    return inserted

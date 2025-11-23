@@ -1,5 +1,8 @@
 Metadata-Version: 2.4
-Name: nba-dfs
+Name: nba_dfs
 Version: 0.1.0
-Summary: NBA DFS data tool
+Summary: NBA DFS tool
 Requires-Python: >=3.10
+Requires-Dist: requests
+Requires-Dist: pandas
+Requires-Dist: python-dotenv
